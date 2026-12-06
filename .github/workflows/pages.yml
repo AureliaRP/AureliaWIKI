@@ -27,6 +27,9 @@ jobs:
         run: python3 scripts/build_site.py _site
       - uses: actions/upload-pages-artifact@v3
         with:
+          name: wiki-pages-${{ github.run_attempt }}
           path: _site
       - uses: actions/deploy-pages@v5
         id: deployment
+        with:
+          artifact_name: wiki-pages-${{ github.run_attempt }}
