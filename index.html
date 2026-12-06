@@ -638,19 +638,29 @@
     (async () => {
       const mobile = matchMedia("(hover: none) and (pointer: coarse)");
       mobile.addEventListener("change", () => location.reload());
-      if (!mobile.matches) return;
-
       const byId = id => document.getElementById(id);
       const data = id => JSON.parse(byId(id).textContent);
-      const packed = Uint8Array.from(atob(byId("wiki-pages").textContent), char => char.charCodeAt(0));
-      const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
-      const pages = await new Response(stream).json();
-      const images = data("wiki-images");
-      const redirects = data("wiki-redirects");
-      const externalRedirects = data("wiki-external-redirects");
+      const hosted = byId("wiki-context") && data("wiki-context");
+      const legacyAddress = location.hash.startsWith("#/");
+      if (!mobile.matches && !(hosted && legacyAddress)) return;
+
+      async function loadLocalPages() {
+        const packed = Uint8Array.from(atob(byId("wiki-pages").textContent), char => char.charCodeAt(0));
+        const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
+        return new Response(stream).json();
+      }
+
+      const catalog = hosted ? await fetch("/wiki-static/catalog.json").then(response => {
+        if (!response.ok) throw new Error("Wiki catalog unavailable");
+        return response.json();
+      }) : null;
+      const pages = hosted ? null : await loadLocalPages();
+      const images = catalog?.images ?? data("wiki-images");
+      const redirects = catalog?.redirects ?? data("wiki-redirects");
+      const externalRedirects = catalog?.externalRedirects ?? data("wiki-external-redirects");
       const home = "Aurelia Вики";
       const index = "Все статьи";
-      const titles = Object.keys(pages).sort((a, b) => a.localeCompare(b, "ru"));
+      const titles = Object.keys(catalog?.paths ?? pages).sort((a, b) => a.localeCompare(b, "ru"));
       const page = byId("wiki-page");
       const menu = byId("menu-toggle");
       const search = byId("wiki-search");
@@ -681,7 +691,7 @@
 
       function linkTo(title, label = title) {
         const link = document.createElement("a");
-        link.href = "#/" + encodeURIComponent(title);
+        link.href = pageAddress(title);
         link.textContent = label;
         return link;
       }
@@ -809,6 +819,32 @@
         return [title, section];
       }
 
+      function pageAddress(title, section = "") {
+        if (!hosted) return "#/" + encodeURIComponent(title);
+        const [target, fragment] = resolve(title, section);
+        if (Object.hasOwn(externalRedirects, target)) return externalRedirects[target];
+        const address = target === index ? "/articles/" :
+          Object.hasOwn(catalog.paths, target) ? catalog.paths[target] : "/";
+        return address + (fragment ? "#" + encodeURIComponent(fragment) : "");
+      }
+
+      function prepareHostedPage() {
+        const {title, article} = hosted;
+        if (article) compactInfobox(title);
+        updateImages();
+        updateToc(article);
+        for (const link of siteNav.querySelectorAll("a")) {
+          if (link.pathname === location.pathname) link.setAttribute("aria-current", "page");
+        }
+        const section = location.hash.slice(1);
+        if (section) {
+          let id;
+          try { id = decodeURIComponent(section); } catch { return; }
+          const target = byId(id) || byId(id.replaceAll(" ", "_"));
+          if (target && page.contains(target)) target.scrollIntoView();
+        }
+      }
+
       function openPage() {
         let [title, section] = resolve(...currentRoute());
         if (Object.hasOwn(externalRedirects, title)) {
@@ -857,11 +893,13 @@
         const exact = candidates.find(title => normalise(title) === query) ||
           Object.keys(redirects).find(title => normalise(title) === query);
         if (exact) {
-          if (currentRoute()[0] === exact) {
+          if (hosted) {
+            location.assign(pageAddress(exact));
+          } else if (currentRoute()[0] === exact) {
             openPage();
             page.focus();
           } else {
-            location.hash = "/" + encodeURIComponent(exact);
+            location.hash = pageAddress(exact);
           }
           return;
         }
@@ -902,7 +940,7 @@
       });
       document.addEventListener("click", event => {
         const link = event.target.closest('a[href^="#/"]');
-        if (link && link.hash === location.hash) {
+        if (!hosted && link && link.hash === location.hash) {
           openPage();
           page.focus();
         }
@@ -921,6 +959,10 @@
         map.showModal();
       });
       window.addEventListener("hashchange", () => {
+        if (hosted) {
+          if (location.hash.startsWith("#/")) location.replace(pageAddress(...currentRoute()));
+          return;
+        }
         if (location.hash && !location.hash.startsWith("#/")) return;
         openPage();
         page.focus({preventScroll:true});
@@ -933,7 +975,12 @@
       gate.addEventListener("close", () => page.focus({preventScroll:true}));
 
       drawerContent.append(search, siteNav, toc);
-      openPage();
+      if (hosted && legacyAddress) {
+        location.replace(pageAddress(...currentRoute()));
+        return;
+      }
+      if (hosted) prepareHostedPage();
+      else openPage();
       let acknowledged = false;
       try { acknowledged = localStorage.getItem(acknowledgementKey) === "1"; } catch {}
       if (!acknowledged) gate.showModal();
@@ -1310,7 +1357,9 @@
 })();
 
     })().catch(error => {
-      document.getElementById("wiki-page").textContent = "Не удалось открыть вики. Попробуйте обновить браузер";
+      if (!document.getElementById("wiki-context")) {
+        document.getElementById("wiki-page").textContent = "Не удалось открыть вики. Попробуйте обновить браузер";
+      }
       console.error(error);
     });
   </script>
